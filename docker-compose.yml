@@ -1,0 +1,19 @@
+# Backend only. Create backend/.env from backend/.env.example first, then:
+#   docker compose up --build
+services:
+  backend:
+    build: ./backend
+    image: relay-backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./backend/.env
+    environment:
+      PORT: "8000"
+      CACHE_DB_PATH: /app/data/cache.db
+    volumes:
+      - cache-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  cache-data:
