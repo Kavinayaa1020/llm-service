@@ -1,69 +1,426 @@
-# Relay: multi-provider LLM service
+LLM Service – Multi-Provider AI Backend
 
-A FastAPI backend that streams chat answers token by token and falls back automatically **Gemini → Groq → NVIDIA**, plus a React chat interface. Built for the C3 Labs *Lab 1 / Milestone M1* assignment.
+A FastAPI-based LLM service that integrates Google Gemini, Groq, and NVIDIA models through a unified API. It provides streaming chat responses, structured information extraction, automatic provider fallback, and response caching.
 
-```
+Project Links
+
+Resource
+
+Link
+
+GitHub Repository
+
+LLM Service – GitHub
+
+Live Backend (Render)
+
+https://llm-service-be68.onrender.com
+
+API Documentation
+
+Swagger UI
+
+Frontend (Vercel)
+
+https://llm-service-beta.vercel.app
+
+Features
+
+Multi-Provider Integration: Supports Google Gemini, Groq, and NVIDIA.
+
+Streaming Chat: Streams AI-generated responses through the /chat endpoint.
+
+Structured Extraction: Extracts information such as names, amounts, dates, and currencies from unstructured text using /extract.
+
+Automatic Provider Fallback: Tries Gemini first, followed by Groq and NVIDIA if a provider fails.
+
+Response Caching: Stores previous responses to reduce repeated API calls, latency, and token usage.
+
+Health Monitoring: Provides an endpoint to check service status, provider configuration, and cache health.
+
+Docker Support: Includes a Dockerfile for containerized execution.
+
+Web Interface: Provides an optional React-based chat interface deployed on Vercel.
+
+Tech Stack
+
+Component
+
+Technology
+
+Backend
+
+Python, FastAPI
+
+AI Providers
+
+Google Gemini, Groq, NVIDIA
+
+HTTP Client
+
+HTTPX
+
+Frontend
+
+React, Vite
+
+Containerization
+
+Docker
+
+Deployment
+
+Render, Vercel
+
+Project Structure
+
 llm-service/
-├── backend/    FastAPI service (main.py, providers.py, router.py, cache.py, config.py, schemas.py, tests/, Dockerfile)
-├── frontend/   React + Vite chat UI
-├── docker-compose.yml, render.yaml, SETUP_GUIDE.md
-```
+├── backend/
+│   ├── main.py
+│   ├── providers.py
+│   ├── router.py
+│   ├── cache.py
+│   ├── config.py
+│   ├── schemas.py
+│   ├── benchmark.py
+│   ├── diagnose.py
+│   ├── requirements.txt
+│   ├── Dockerfile
+│   └── tests/
+│
+├── frontend/
+│   ├── src/
+│   ├── public/
+│   ├── package.json
+│   └── vite.config.js
+│
+├── docker-compose.yml
+├── render.yaml
+├── README.md
+└── .gitignore
 
-**Start here:** [SETUP_GUIDE.md](SETUP_GUIDE.md) has the exact Windows / PowerShell commands, Docker, Render and Vercel steps.
+API Endpoints
 
-## What it does
+1. POST /chat
 
-| Part | Behaviour |
-|---|---|
-| `POST /chat` | Streams Server-Sent Events: `meta` (provider, model, cached, first-token time), many `token` events, then `done` (total time). `"stream": false` returns one JSON object instead. |
-| `POST /extract` | Unstructured text in, validated JSON out (`name`, `amount`, `date`, `currency`). "Rahul paid 500 rupees on 3 Dec" returns `{"name":"Rahul","amount":500,"date":"3 Dec","currency":"INR"}`. If a provider returns invalid JSON, the next provider is tried. |
-| `GET /health` | Backend status, per-provider key/model/cooldown state, cache statistics. |
-| `POST /diagnostics/{provider}` | Live probe of every configured model for one provider. |
-| `GET /providers/{provider}/models` | Lists model IDs your key can see (to replace retired models). |
-| `GET /metrics` | In-memory success rate and average TTFT/total time per provider since start-up. |
-| Fallback router | Tries providers in `PROVIDER_ORDER`. A provider is only abandoned **before its first token**. After the first token the answer is committed to that provider; a later failure is shown as an error with the partial text kept, never spliced with another provider. |
-| Cache | SQLite, configurable TTL and max entries. The key hashes system prompt, full conversation, token limit, temperature, JSON mode and the configured provider/model chain, so a different conversation can never receive the wrong answer. Only complete answers are cached. Cached replies are flagged `cached: true` and shown with a "Cached" badge. "Regenerate" bypasses the cache. |
+Accepts a user message and returns an AI-generated response. Supports streaming responses.
 
-### Speed-related design
-Async `httpx` with one pooled keep-alive client; streaming end to end; small default models; `max_output_tokens` cap; Gemini Flash-Lite and Groq `reasoning_effort=low` for low first-token latency; a first-token timeout (default 15 s) so a hung provider cannot stall the chain; auth/rate-limited providers are skipped for a cooldown instead of being retried on every request. All timeouts and limits are `.env` values.
+Example request:
 
-## Models used by default (verified 2026-12-07)
+{
+  "message": "What is artificial intelligence?",
+  "stream": false
+}
 
-| Provider | Default | Why | Source checked |
-|---|---|---|---|
-| Gemini | `gemini-3.5-flash-lite` | GA since 2026-07-21, low-latency Flash-Lite tier, defaults to minimal thinking. `gemini-2.5-flash` is deprecated and auto-routes to this model; `gemini-2.5-flash-lite` has a published shutdown date (2026-10-16). | Google AI / Vertex model docs and deprecations page |
-| Groq | `openai/gpt-oss-20b` (fallback `openai/gpt-oss-120b`) | Listed under Production models. Groq deprecated `llama-3.1-8b-instant` and `llama-3.3-70b-versatile` for free/developer tiers (shutdown 2026-08-16) and recommends these. | console.groq.com/docs/models and /deprecations |
-| NVIDIA | `nvidia/nemotron-3-nano-30b-a3b` (fallbacks `openai/gpt-oss-20b`, `meta/llama-3.3-70b-instruct`) | Small MoE (about 3B active parameters) chosen for latency. | See caveat below |
+2. POST /extract
 
-**Caveats, stated plainly**
-- The NVIDIA catalogue changes often and which "free endpoints" work depends on your account. Third-party reports from late 2026 disagree about whether some small models (for example `meta/llama-3.1-8b-instruct`, `openai/gpt-oss-20b`) are still free endpoints. I could not confirm the NVIDIA default against a live key. Run `python diagnose.py --list-models nvidia` and set `NVIDIA_MODEL` to a model your key can use.
-- A valid API key does not imply free quota. Gemini in particular may require billing for some models; the reference backend's own README records Gemini failing for that reason. In that case the router simply falls through to Groq.
-- Providers can retire any model at any time. To change a model, edit `backend/.env` only (see SETUP_GUIDE "Replacing a model").
+Extracts structured information from unstructured text.
 
-## Latency benchmark
+Example request:
 
-<!-- BENCHMARK:START -->
-**Not measured yet.** I had no API keys, so no real numbers exist. After adding your keys and starting the backend, run:
+{
+  "text": "Rahul paid 500 rupees on 3 Dec"
+}
 
-`python benchmark.py --runs 5 --update-readme ../README.md`
+Example extracted data:
 
-and this table will be filled with your real measurements (TTFT, total time, success rate, model used).
-<!-- BENCHMARK:END -->
+{
+  "name": "Rahul",
+  "amount": 500,
+  "date": "3 Dec",
+  "currency": "INR"
+}
 
-## Tests and verification
+3. GET /health
 
-Backend: `cd backend; pytest` (48 tests). Frontend: `cd frontend; npm test` (16 component/parser tests; 3 more live tests run when `LIVE_API_URL` is set).
+Checks backend status, configured providers, and cache health.
 
-What was actually run when this package was built:
-- Backend: dependency install, `compileall`, all 48 tests (fallback chains, no mid-stream switching, first-token timeout, cache hit/expiry/eviction/key separation, extract validation, malformed input, missing keys, CORS, provider request shapes and error classification).
-- Real HTTP end to end: the backend was run with `uvicorn` against a local mock of the three provider APIs (`backend/tests/fake_upstream.py`): `/health`, SSE streaming, a 401 from Gemini falling back to Groq, cache hit, regenerate bypass, `/extract`, forced provider, diagnostics, CORS, `benchmark.py`, no key leakage in logs.
-- Frontend: `npm ci`, production build, component tests, and the real `streamChat` client against the running backend (incremental token arrival, cache flag, error handling).
+4. GET /docs
 
-**Not verified (be aware):**
-- **No live calls to Gemini, Groq or NVIDIA were made** (no keys in the build environment, and the sandbox cannot reach those hosts). Request/response parsing is tested against the documented formats with mocks. Run `python diagnose.py` with your keys to confirm each provider.
-- **Docker image was not built or run** (Docker is not available in the build environment). The Dockerfile uses only standard steps; the same start command was tested directly with uvicorn.
-- Render and Vercel deployments were not performed.
-- The UI was not visually inspected in a real browser (no browser available); behaviour is covered by jsdom tests and the production build.
+Provides interactive API documentation through Swagger UI.
 
-## Provenance
-The two reference repositories (`llm-backend-service`, `llm-studio-frontend`) were read for architecture only (config, provider routing, cache, SSE shape). No code was copied; this is an independent implementation and neither repo ships a licence file. The frontend has its own design (provider route trail, own theme and layout).
+Live API Documentation: https://llm-service-be68.onrender.com/docs
+
+Provider Fallback Mechanism
+
+The service follows this provider priority:
+
+Gemini – Primary provider.
+
+Groq – First fallback if Gemini fails.
+
+NVIDIA – Final fallback if Groq also fails.
+
+If a provider encounters an error, the router automatically attempts the next available configured provider.
+
+This mechanism improves reliability by reducing dependency on a single AI provider.
+
+Response Caching
+
+The service caches previously generated responses.
+
+Repeated requests can return cached responses.
+
+Reduces unnecessary API calls.
+
+Helps minimize token consumption and response latency.
+
+Configured with a maximum of 1,000 entries and a 3,600-second TTL.
+
+Model Latency Comparison
+
+The following benchmark was conducted using five runs per provider.
+
+Provider
+
+Model
+
+Runs
+
+Success
+
+Avg TTFT (s)
+
+Avg Total (s)
+
+Min Total (s)
+
+Max Total (s)
+
+Gemini
+
+gemini-3.5-flash-lite
+
+5
+
+5/5
+
+0.75
+
+1.04
+
+0.67
+
+1.26
+
+Groq
+
+openai/gpt-oss-20b
+
+5
+
+5/5
+
+0.60
+
+0.69
+
+0.62
+
+0.86
+
+NVIDIA
+
+nvidia/nemotron-3.5-lightning-30b-a3b
+
+5
+
+5/5
+
+7.87
+
+8.45
+
+7.76
+
+9.55
+
+Understanding the Metrics
+
+TTFT (Time to First Token): Time taken from sending a request until the first response token is received.
+
+Total Response Time: Time taken to receive the complete response.
+
+Average TTFT: Average first-token latency across five runs.
+
+Average Total: Average complete response time across five runs.
+
+Minimum Total: Lowest complete response time recorded.
+
+Maximum Total: Highest complete response time recorded.
+
+Success: Number of successful requests out of five attempts.
+
+Benchmark Observations
+
+Groq recorded the lowest average TTFT and total response time in this benchmark.
+
+Gemini delivered responses with an average total time of 1.04 seconds.
+
+NVIDIA had a higher response time in this particular test.
+
+All three providers completed all five benchmark requests successfully.
+
+These results represent one benchmark session. Actual latency may vary depending on network conditions, provider load, and model availability.
+
+To run the benchmark again:
+
+cd backend
+python benchmark.py
+
+Raw benchmark results are saved to benchmark_results.json.
+
+Local Setup
+
+Prerequisites
+
+Python 3.11
+
+Node.js and npm (for the frontend)
+
+API keys for the supported AI providers
+
+Backend Setup
+
+Clone the repository:
+
+git clone https://github.com/Kavinayaa1020/llm-service.git
+cd llm-service/backend
+
+Create and activate a virtual environment:
+
+python -m venv .venv
+
+Windows PowerShell:
+
+.\.venv\Scripts\Activate.ps1
+
+Install dependencies:
+
+python -m pip install -r requirements.txt
+
+Create the environment file:
+
+Copy-Item .env.example .env
+
+Add your provider API keys and model configuration to backend/.env.
+
+Start the backend:
+
+uvicorn main:app --reload --port 8000
+
+Backend URL:
+
+http://localhost:8000
+
+Swagger documentation:
+
+http://localhost:8000/docs
+
+Frontend Setup
+
+Open another terminal from the project root:
+
+cd frontend
+npm install
+
+Configure the frontend API URL in frontend/.env.development:
+
+VITE_API_URL=http://localhost:8000
+
+Start the frontend:
+
+npm run dev
+
+Docker
+
+Build the backend Docker image:
+
+cd backend
+docker build -t llm-service .
+
+Run the container:
+
+docker run -p 8000:8000 --env-file .env llm-service
+
+The backend will be accessible at:
+
+http://localhost:8000
+
+Render Deployment
+
+The FastAPI backend is deployed on Render as a Web Service.
+
+Deployment Details
+
+Setting
+
+Value
+
+Platform
+
+Render
+
+Root Directory
+
+backend
+
+Runtime
+
+Python
+
+Build Command
+
+pip install -r requirements.txt
+
+Start Command
+
+uvicorn main:app --host 0.0.0.0 --port $PORT
+
+Configure the required provider API keys in Render's Environment Variables section.
+
+Live Backend: https://llm-service-be68.onrender.com
+
+API Documentation: https://llm-service-be68.onrender.com/docs
+
+The free Render service may sleep after inactivity. The first request after sleeping can take longer while the service wakes up.
+
+Frontend Deployment – Vercel
+
+The React frontend is deployed separately on Vercel and communicates with the FastAPI backend hosted on Render.
+
+Deployment Details
+
+Platform: Vercel
+
+Root Directory: frontend
+
+Environment Variable: VITE_API_URL
+
+Environment Variable Value: https://llm-service-be68.onrender.com
+
+The backend CORS configuration allows the deployed frontend origin:
+
+https://llm-service-beta.vercel.app
+
+Provider API keys are stored securely on the backend and are never exposed in the frontend.
+
+Live Frontend: https://llm-service-beta.vercel.app
+
+Security
+
+Never commit API keys or private credentials to GitHub.
+
+Store provider API keys in environment variables.
+
+Keep AI provider credentials exclusively on the backend.
+
+Configure CORS to allow only the required frontend origin.
+
+Author
+
+Kavinayaa V.
+
+GitHub: https://github.com/Kavinayaa1020
+
+Built as part of C3 Labs – AI Engineering, Lab 1: Build Your LLM Service (Milestone M1).
